@@ -25,12 +25,37 @@ Register-ArgumentCompleter -Native -CommandName 'mycommand' -ScriptBlock {
             )
             $completions += $staticCompletions
             $text = $commandAst.ToString()
+            if ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
+                $text = $text -replace '(\\*)"', '$1$1\"'
+                if ($PSVersionTable.PSVersion.Major -ge 6) {
+                    $text = '"' + ($text -replace '\\+\z', '$&$&') + '"'
+                }
+                elseif ($text -match '\s') {
+                    # Windows PowerShell supplies the surrounding quotes itself.
+                    $text = $text -replace '\\+\z', '$&$&'
+                }
+            }
             $suggestResults = @(& 'mycommand' "[suggest:$cursorPosition]" $text) | Where-Object { $_ -NotMatch "^-|^/" }
             $dynamicCompletions = $suggestResults | Foreach-Object { [CompletionResult]::new($_, $_, [CompletionResultType]::ParameterValue, $_) }
             $completions += $dynamicCompletions
             break
         }
     }
-    $escapedWordToComplete = [WildcardPattern]::Escape($wordToComplete)
-    $completions | Where-Object -FilterScript { $_.CompletionText -like "$escapedWordToComplete*" } | Sort-Object -Property ListItemText
+    $wordToCompleteForMatching = $wordToComplete
+    if ($wordToCompleteForMatching.StartsWith("'")) {
+        $wordToCompleteForMatching = $wordToCompleteForMatching.Substring(1)
+        if ($wordToCompleteForMatching.EndsWith("'")) { $wordToCompleteForMatching = $wordToCompleteForMatching.Substring(0, $wordToCompleteForMatching.Length - 1) }
+        $wordToCompleteForMatching = $wordToCompleteForMatching.Replace("''", "'")
+    } elseif ($wordToCompleteForMatching.StartsWith('"')) {
+        $wordToCompleteForMatching = $wordToCompleteForMatching.Substring(1)
+        if ($wordToCompleteForMatching.EndsWith('"')) { $wordToCompleteForMatching = $wordToCompleteForMatching.Substring(0, $wordToCompleteForMatching.Length - 1) }
+    }
+    $escapedWordToComplete = [WildcardPattern]::Escape($wordToCompleteForMatching)
+    $completions | Where-Object -FilterScript { $_.ListItemText -like "$escapedWordToComplete*" } | Sort-Object -Property ListItemText | ForEach-Object {
+        $completionText = $_.CompletionText
+        if ($_.ResultType -eq [CompletionResultType]::ParameterValue -and ($completionText -match '[\s`$;,(){}|&<>#''"\u2018-\u201E]|^[@~\]]|^--%$|^-.*:$' -or ([Environment]::OSVersion.Platform -eq [PlatformID]::Unix -and $completionText -match '[*?\[]'))) {
+            $completionText = "'" + ($completionText -replace '[''\u2018-\u201B]', '$&$&') + "'"
+        }
+        [CompletionResult]::new($completionText, $_.ListItemText, $_.ResultType, $_.ToolTip)
+    }
 }

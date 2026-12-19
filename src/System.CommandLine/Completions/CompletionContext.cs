@@ -57,57 +57,34 @@ namespace System.CommandLine.Completions
             ParseResult parseResult,
             int? position = null)
         {
+            if (parseResult.CommandLineText is { } rawInput)
+            {
+                return GetWordAtPosition(parseResult, rawInput, position ?? rawInput.Length).Word;
+            }
+
             Token? lastToken = LastNonDirectiveToken(parseResult);
+            return parseResult.UnmatchedTokens.Count > 0 || lastToken?.Type == TokenType.Argument
+                ? lastToken?.Value ?? ""
+                : "";
+        }
 
-            string? textToMatch = null;
-            string? rawInput = parseResult.CommandLineText;
-
-            if (rawInput is not null)
+        internal static (string Word, int WordIndex) GetWordAtPosition(ParseResult parseResult, string input, int position)
+        {
+            int wordIndex = 0;
+            foreach (var word in parseResult.CompletionWords ?? CommandLineParser.SplitCommandLineWithSpans(input))
             {
-                if (position is not null)
+                if (position < word.Start)
                 {
-                    if (position > rawInput.Length)
-                    {
-                        rawInput += ' ';
-                        position = Math.Min(rawInput.Length, position.Value);
-                    }
+                    break;
                 }
-                else
+                if (position <= word.End)
                 {
-                    position = rawInput.Length;
+                    return (word.Value, wordIndex);
                 }
-            }
-            else if (lastToken is not null)
-            {
-                position = null;
-                textToMatch = lastToken.Value;
+                wordIndex++;
             }
 
-            if (string.IsNullOrWhiteSpace(rawInput))
-            {
-                if (parseResult.UnmatchedTokens.Count > 0 ||
-                    lastToken?.Type == TokenType.Argument)
-                {
-                    return textToMatch ?? "";
-                }
-            }
-            else
-            {
-                int positionValue = position!.Value;
-
-                int startIndex = positionValue > 0 ? rawInput!.LastIndexOf(' ', positionValue - 1) : -1;
-                startIndex = startIndex == -1 ? 0 : startIndex + 1;
-
-                int endIndex = rawInput!.IndexOf(' ', positionValue);
-                if (endIndex == -1)
-                {
-                    endIndex = rawInput.Length;
-                }
-
-                return rawInput.Substring(startIndex, endIndex - startIndex);
-            }
-
-            return "";
+            return ("", -1);
         }
     }
 }

@@ -223,5 +223,26 @@ namespace System.CommandLine.Tests
 
             textToMatch.Should().Be(expected);
         }
+
+        [Theory]
+        [InlineData("the-command \"some value\"", "some value")]
+        [InlineData("the-command \"some value\" suffix", "suffix")]
+        [InlineData("the-command O'Br", "O'Br")]
+        public void Completion_uses_the_string_parsers_word_boundaries(
+            string commandLine,
+            string expected)
+        {
+            var command = new Command("the-command")
+            {
+                new Argument<string>("arg")
+            };
+
+            var textToMatch = command.Parse(commandLine)
+                                     .GetCompletionContext()
+                                     .As<TextCompletionContext>()
+                                     .WordToComplete;
+
+            textToMatch.Should().Be(expected);
+        }
     }
 }

@@ -2,15 +2,49 @@
 
 _mycommand() {
 
-    cur="${COMP_WORDS[COMP_CWORD]}" 
-    prev="${COMP_WORDS[COMP_CWORD-1]}" 
     COMPREPLY=()
+    local line quote='' word='' prefix='' open='' char index label_index word_present=false
+    local prev=''
+    local -a completion_labels=() completion_values=()
+    line=${COMP_LINE:0:COMP_POINT}
+    for ((index = 0; index < ${#line}; index++)); do
+        char=${line:index:1}
+        if [[ $quote == "'" ]]; then
+            if [[ $char == "'" ]]; then quote=''; else word+=$char; fi
+            word_present=true
+        elif [[ $char == '\' && $((index + 1)) -lt ${#line} && ( -z $quote || ${line:index+1:1} == [\"\\\$\`] ) ]]; then
+            index=$((index + 1))
+            word+=${line:index:1}
+            word_present=true
+        elif [[ $char == "$quote" ]]; then
+            quote=''
+        elif [[ -n $quote ]]; then
+            word+=$char
+            word_present=true
+        elif [[ $char == "'" || $char == '"' ]]; then
+            quote=$char
+            open=$word
+            word_present=true
+        elif [[ $char == [[:space:]] ]]; then
+            [[ $word_present == true ]] && prev=$word
+            word=''
+            prefix=''
+            word_present=false
+        else
+            [[ $char == [\$@] && $COMP_WORDBREAKS == *"$char"* ]] && prefix=$word
+            word+=$char
+            word_present=true
+            [[ $char != [\$@] && $COMP_WORDBREAKS == *"$char"* ]] && prefix=$word
+        fi
+    done
+    [[ -n $quote ]] && prefix=$open
     
-    opts=''\''--name'\'''
+    completion_labels=('--name')
+    completion_values=('--name')
     
     if [[ $COMP_CWORD == "1" ]]; then
-        while IFS= read -r completion; do COMPREPLY+=("$completion"); done < <(compgen -W "$opts" -- "$cur")
-        while IFS= read -r completion; do [[ $completion == "$cur"* ]] && COMPREPLY+=("$completion"); done < <(${COMP_WORDS[0]} "[suggest:${COMP_POINT}]" "${COMP_LINE}" 2>/dev/null)
+        for label_index in "${!completion_labels[@]}"; do completion=${completion_labels[label_index]}; [[ $completion == "$word"* ]] || continue; completion=${completion_values[label_index]}; [[ $completion == "$prefix"?* ]] || continue; completion=${completion#"$prefix"}; if [[ $quote == "'" ]]; then completion=${completion//\'/"'\\''"}; elif [[ $quote == '"' ]]; then local escaped='' character bang; printf -v bang '%b' '\042\047!\047\042'; for ((index = 0; index < ${#completion}; index++)); do character=${completion:index:1}; case $character in '\'|'"'|'$'|'`') escaped+="\\$character";; '!' ) escaped+=$bang;; *) escaped+=$character;; esac; done; completion=$escaped; elif [[ ! $completion =~ ^[[:alnum:]_./,:@%+=-]+$ ]]; then completion=${completion//\'/"'\\''"}; completion="'$completion'"; fi; if [[ -n $quote && $completion == "$quote"* ]]; then completion=$quote$completion; fi; if [[ -n $quote && $completion == *"$quote" ]]; then completion+=$quote; fi; COMPREPLY+=("$completion"); done
+        while IFS= read -r completion; do [[ $completion == "$prefix"?* ]] && { completion=${completion#"$prefix"}; if [[ $quote == "'" ]]; then completion=${completion//\'/"'\\''"}; elif [[ $quote == '"' ]]; then local escaped='' character bang; printf -v bang '%b' '\042\047!\047\042'; for ((index = 0; index < ${#completion}; index++)); do character=${completion:index:1}; case $character in '\'|'"'|'$'|'`') escaped+="\\$character";; '!' ) escaped+=$bang;; *) escaped+=$character;; esac; done; completion=$escaped; elif [[ ! $completion =~ ^[[:alnum:]_./,:@%+=-]+$ ]]; then completion=${completion//\'/"'\\''"}; completion="'$completion'"; fi; if [[ -n $quote && $completion == "$quote"* ]]; then completion=$quote$completion; fi; if [[ -n $quote && $completion == *"$quote" ]]; then completion+=$quote; fi; COMPREPLY+=("$completion"); }; done < <(DOTNET_SUGGEST_SHELL=bash "${COMP_WORDS[0]}" "[suggest:${COMP_POINT}]" "${COMP_LINE}" 2>/dev/null)
         local -a unique_completions=()
 for completion in "${COMPREPLY[@]}"; do
     local duplicate=false
@@ -30,13 +64,13 @@ COMPREPLY=("${unique_completions[@]}")
     
     case $prev in
         --name)
-            while IFS= read -r completion; do [[ $completion == "$cur"* ]] && COMPREPLY+=("$completion"); done < <(${COMP_WORDS[0]} "[suggest:${COMP_POINT}]" "${COMP_LINE}" 2>/dev/null)
+            while IFS= read -r completion; do [[ $completion == "$prefix"?* ]] && { completion=${completion#"$prefix"}; if [[ $quote == "'" ]]; then completion=${completion//\'/"'\\''"}; elif [[ $quote == '"' ]]; then local escaped='' character bang; printf -v bang '%b' '\042\047!\047\042'; for ((index = 0; index < ${#completion}; index++)); do character=${completion:index:1}; case $character in '\'|'"'|'$'|'`') escaped+="\\$character";; '!' ) escaped+=$bang;; *) escaped+=$character;; esac; done; completion=$escaped; elif [[ ! $completion =~ ^[[:alnum:]_./,:@%+=-]+$ ]]; then completion=${completion//\'/"'\\''"}; completion="'$completion'"; fi; if [[ -n $quote && $completion == "$quote"* ]]; then completion=$quote$completion; fi; if [[ -n $quote && $completion == *"$quote" ]]; then completion+=$quote; fi; COMPREPLY+=("$completion"); }; done < <(DOTNET_SUGGEST_SHELL=bash "${COMP_WORDS[0]}" "[suggest:${COMP_POINT}]" "${COMP_LINE}" 2>/dev/null)
             return
         ;;
     esac
     
-    while IFS= read -r completion; do COMPREPLY+=("$completion"); done < <(compgen -W "$opts" -- "$cur")
-    while IFS= read -r completion; do [[ $completion == "$cur"* ]] && COMPREPLY+=("$completion"); done < <(${COMP_WORDS[0]} "[suggest:${COMP_POINT}]" "${COMP_LINE}" 2>/dev/null)
+    for label_index in "${!completion_labels[@]}"; do completion=${completion_labels[label_index]}; [[ $completion == "$word"* ]] || continue; completion=${completion_values[label_index]}; [[ $completion == "$prefix"?* ]] || continue; completion=${completion#"$prefix"}; if [[ $quote == "'" ]]; then completion=${completion//\'/"'\\''"}; elif [[ $quote == '"' ]]; then local escaped='' character bang; printf -v bang '%b' '\042\047!\047\042'; for ((index = 0; index < ${#completion}; index++)); do character=${completion:index:1}; case $character in '\'|'"'|'$'|'`') escaped+="\\$character";; '!' ) escaped+=$bang;; *) escaped+=$character;; esac; done; completion=$escaped; elif [[ ! $completion =~ ^[[:alnum:]_./,:@%+=-]+$ ]]; then completion=${completion//\'/"'\\''"}; completion="'$completion'"; fi; if [[ -n $quote && $completion == "$quote"* ]]; then completion=$quote$completion; fi; if [[ -n $quote && $completion == *"$quote" ]]; then completion+=$quote; fi; COMPREPLY+=("$completion"); done
+    while IFS= read -r completion; do [[ $completion == "$prefix"?* ]] && { completion=${completion#"$prefix"}; if [[ $quote == "'" ]]; then completion=${completion//\'/"'\\''"}; elif [[ $quote == '"' ]]; then local escaped='' character bang; printf -v bang '%b' '\042\047!\047\042'; for ((index = 0; index < ${#completion}; index++)); do character=${completion:index:1}; case $character in '\'|'"'|'$'|'`') escaped+="\\$character";; '!' ) escaped+=$bang;; *) escaped+=$character;; esac; done; completion=$escaped; elif [[ ! $completion =~ ^[[:alnum:]_./,:@%+=-]+$ ]]; then completion=${completion//\'/"'\\''"}; completion="'$completion'"; fi; if [[ -n $quote && $completion == "$quote"* ]]; then completion=$quote$completion; fi; if [[ -n $quote && $completion == *"$quote" ]]; then completion+=$quote; fi; COMPREPLY+=("$completion"); }; done < <(DOTNET_SUGGEST_SHELL=bash "${COMP_WORDS[0]}" "[suggest:${COMP_POINT}]" "${COMP_LINE}" 2>/dev/null)
     local -a unique_completions=()
 for completion in "${COMPREPLY[@]}"; do
     local duplicate=false

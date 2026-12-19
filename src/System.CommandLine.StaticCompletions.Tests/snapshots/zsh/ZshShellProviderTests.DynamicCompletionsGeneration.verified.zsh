@@ -14,6 +14,7 @@ _my-app() {
     fi
 
     local context curcontext="$curcontext" state state_descr line
+    local original_args="${(j: :)words[1,CURRENT]}"
     _arguments "${_arguments_options[@]}" : \
         '--static=[]: :->suggest' \
         ':--dynamic:->suggest' \
@@ -25,10 +26,9 @@ _my-app() {
                 for line in ${(f)result}; do
                     completions+=("$line")
                 done
-                _describe 'completions' $completions && ret=0
+                compadd -- "${completions[@]}" && ret=0
             ;;
         esac
-    local original_args="my-app ${line[@]}" 
 }
 
 (( $+functions[_my-app_commands] )) ||

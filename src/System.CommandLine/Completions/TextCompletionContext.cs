@@ -11,10 +11,20 @@ public class TextCompletionContext : CompletionContext
     private TextCompletionContext(
         ParseResult parseResult,
         string commandLineText,
-        int cursorPosition) : base(parseResult, GetWordToComplete(parseResult, cursorPosition))
+        int cursorPosition)
+        : this(parseResult, commandLineText, cursorPosition, GetWordAtPosition(parseResult, commandLineText, cursorPosition))
+    {
+    }
+
+    private TextCompletionContext(
+        ParseResult parseResult,
+        string commandLineText,
+        int cursorPosition,
+        (string Word, int WordIndex) currentWord) : base(parseResult, currentWord.Word)
     {
         CommandLineText = commandLineText;
         CursorPosition = cursorPosition;
+        WordIndex = currentWord.WordIndex;
     }
 
     internal TextCompletionContext(
@@ -32,6 +42,8 @@ public class TextCompletionContext : CompletionContext
     /// The complete text of the command line prior to splitting, including any additional whitespace.
     /// </summary>
     public string CommandLineText { get; }
+
+    internal int WordIndex { get; }
 
     /// <summary>
     /// Creates a new instance of <see cref="TextCompletionContext"/> at the specified cursor position.

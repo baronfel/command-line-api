@@ -113,11 +113,18 @@ Unchanged members are omitted, and unchanged containing types are shown as conte
 -        internal static string? GenerateOptionHandler(Option option);
 +        private static void WriteState(IndentedTextWriter writer);
 +        private static void WriteOptionHandlers(Command command, IndentedTextWriter writer);
++        private const string QuoteCompletionPrompt = ...;
 +        private const string DynamicChoicesPrompt = ...;
-+        private const string OptsChoicesPrompt = ...;
-+        private const string StaticChoicesPromptStart = ...;
-+        private const string StaticChoicesPromptEnd = ...;
++        private const string CompletionValuesPrompt = ...;
++        private static void WriteCompletionValues(IReadOnlyList<CompletionItem> completions, IndentedTextWriter writer);
 +        private const string DeduplicatePrompt = ...;
++
++        private readonly struct BashSingleQuotedEscaper : IShellEscaper
++        {
++            public static string Quote { get; }
++            public static string SpecialCharacters { get; }
++            public static void WriteEscaped(TextWriter writer, char character);
++        }
      }
 
      public class FishShellProvider : IShellProvider
@@ -160,6 +167,8 @@ Unchanged members are omitted, and unchanged containing types are shown as conte
 +        private static void WriteCompletionResult(IndentedTextWriter writer, string name, string value, string type, string? helpText);
 +        private static void WriteOptionNameCompletions(IndentedTextWriter writer, Option o);
 +        private static void WriteArgumentCompletions(IndentedTextWriter writer, Argument argument);
++        private const string PowerShellQuotingPattern = ...;
++        private const string PowerShellSingleQuotePattern = ...;
 +
 +        private readonly struct PowerShellSingleQuotedEscaper : IShellEscaper
 +        {
@@ -186,6 +195,20 @@ Unchanged members are omitted, and unchanged containing types are shown as conte
 +        private static bool IsZshOptionName(string name);
 +
 +        private readonly struct ZshHelpEscaper : IShellEscaper
++        {
++            public static string Quote { get; }
++            public static string SpecialCharacters { get; }
++            public static void WriteEscaped(TextWriter writer, char character);
++        }
++
++        private readonly struct ZshDescribedValueEscaper : IShellEscaper
++        {
++            public static string Quote { get; }
++            public static string SpecialCharacters { get; }
++            public static void WriteEscaped(TextWriter writer, char character);
++        }
++
++        private readonly struct ZshPlainValueEscaper : IShellEscaper
 +        {
 +            public static string Quote { get; }
 +            public static string SpecialCharacters { get; }
@@ -300,28 +323,46 @@ The handler cannot stop a provider from writing data with `TextWriter.Write` dir
 
 ### Bash
 
-`compgen -W` parses its word-list argument as shell words.
-The generated script also parses the assignment that contains that word list.
-The Bash provider writes the outer quotes in the template and encodes each list item for both parsing stages:
+The generated script stores static completion labels and insertion texts in two parallel Bash arrays.
+The Bash provider encodes each array element as one Bash single-quoted word:
 
 ```csharp
-writer.WriteTemplateLine<DoublySingleQuotedEscaper>($"opts='{completionWords}'");
+writer.WriteTemplateLine<BashSingleQuotedEscaper>($"completion_labels=({Separated(labels, Trusted(" "))})");
 ```
 
 The Bash provider must:
 
 1. Normalize each candidate.
-2. Quote each candidate as one Bash single-quoted word.
+2. Quote each label and insertion text as one Bash single-quoted word.
 3. Encode an apostrophe as `'\''`.
-4. Join the quoted words with spaces.
-5. Quote the complete word-list representation for the generated assignment.
-6. Read `compgen` output line by line into `COMPREPLY`.
+4. Iterate the arrays directly. Passing the decoded word being completed to `compgen -W` would dequote it again.
+5. Keep candidates whose label starts with the decoded word being completed, and insert only the corresponding
+   insertion text after the kept prefix, as described below for dynamic completions.
+6. Leave safe bare words unchanged for the next `[suggest]` request. Quote other `COMPREPLY` entries with
+   single quotes, because Bash inserts the entry as typed text.
+   After an open single quote, write each single quote as `'\''` instead.
+   After a double quote, escape `\`, `$`, `` ` ``, and `"` with a backslash instead. A backslash does not stop
+   history expansion of `!` inside double quotes, so write `!` as `"'!'"`.
 
 The provider must not use unquoted command substitution to construct `COMPREPLY`.
 That operation splits candidates that contain spaces.
 
 Dynamic completion output must use an equivalent record-preserving path.
 It must not become unquoted input to a second shell evaluation.
+The application returns insertion text only for Bash callers, which set `DOTNET_SUGGEST_SHELL=bash` for the request
+so the application can interpret backslash escapes. Other shells receive the completion label and use their
+shell-specific completion matching.
+Readline replaces only the text after the last unquoted `COMP_WORDBREAKS` character, such as `:` or `=`, or after an
+open quote. Bash keeps a `@` or `$` break character in the replaced text.
+The application returns a value for the whole shell word, so Bash decodes the part of the word that Readline keeps,
+keeps only candidates that start with it, and inserts the rest quoted as in rule 6.
+After a single match, Readline closes an open quote only when the inserted text does not already end with that quote
+character. So when a quoted candidate ends with the quote character, Bash appends the closing quote itself.
+Readline also elides a leading quote from an insertion that starts with the open quote, so Bash duplicates that quote
+in the insertion text. The double-quote encoder processes characters individually because Bash 3.2 does not reliably
+replace backslashes with parameter substitution inside a double-quoted replacement string.
+Single-quoting candidates outside an open quote avoids Bash's ANSI-C `$'...'` output for non-ASCII values, which the
+completion-line parser does not interpret.
 
 ### Zsh
 
@@ -336,8 +377,20 @@ The Zsh provider must:
 4. Escape an apostrophe at each applicable single-quoted boundary.
 5. Encode descriptions separately for their nested double-quoted context.
 6. Escape description backslashes before quotes and other description metacharacters.
+7. Use the plain `:(value ...)` form when no value has a description or a label that differs from its insertion text.
+   `_arguments` ends an option's action at the first colon that is not part of a backslash pair, and then removes each
+   backslash that directly precedes a colon. So escape a value colon as `\:`, and write a value backslash as `\\`
+   outside the inner single quotes.
+8. In the described `:((value\:"description" ...))` form, `_describe` then splits each evaluated entry at the first
+   unescaped colon and removes backslash escapes from the value. So the evaluated value must contain `\\` for a
+   backslash and `\:` for a colon: write a value backslash as `\\\\` and a value colon as `\\` followed by `\:`, with
+   the backslashes outside the inner single quotes.
 
 This design keeps pipes, control operators, globs, tildes, variables, and substitutions literal.
+
+Dynamic completion output is passed to `compadd --` as an array of literal values.
+It is not passed to `_describe`, which would parse colons in the values.
+The generated script assigns `original_args` from `$words` at the start of the root completion function, before any `_arguments` call or subcommand dispatch changes `$words`, so it keeps options and their values.
 
 ### Fish
 
@@ -365,9 +418,21 @@ The PowerShell provider must:
    PowerShell also treats the typographic quotes U+2018, U+2019, U+201A, and U+201B as single quotes.
    Localized descriptions often contain these characters.
 4. Normalize tooltip line endings.
-5. Escape `$wordToComplete` with `WildcardPattern.Escape` before using `-like`.
+5. Remove quote delimiters from `$wordToComplete` and escape it with `WildcardPattern.Escape` before using `-like`
+   to filter completions by their display text (`ListItemText`), which can differ from the inserted text.
+6. After filtering, single-quote a `ParameterValue` completion text that contains whitespace, a quote, or a character
+   that PowerShell parses as syntax in argument mode, and double each single-quote character in it.
+   Also quote text that starts with `~` or `]`, the stop-parsing token `--%`, and text that starts with `-` and ends
+   with `:`, which PowerShell would parse as a parameter name.
+   On Unix, also quote `*`, `?`, and `[`, because PowerShell can expand native-command arguments as globs.
+   Leave other completion text as bare words.
 
-The final rule makes typed `*`, `?`, and `[` characters literal prefix text.
+Rule 5 makes typed `*`, `?`, and `[` characters literal prefix text.
+The `dotnet-suggest` PowerShell shim applies rule 6 to the values it receives.
+
+Before PowerShell 7.3, or with legacy native argument passing, PowerShell does not escape quotes inside native
+arguments. The generated completer and the `dotnet-suggest` shim escape the command text as one Windows command-line
+argument before passing it to `[suggest]`.
 
 ### Nushell
 
@@ -427,7 +492,7 @@ Where a shell executable is available, tests should:
 6. Verify that substitution payloads create no side effects.
 
 Zsh tests must exercise the `_arguments` evaluation layer.
-Bash tests must exercise `compgen -W`.
+Bash tests must exercise the generated completion function with quoted prefixes and `COMP_WORDBREAKS` characters.
 PowerShell tests must include unmatched wildcard syntax such as `[`.
 At least one execution test for each provider must include completion
 documentation containing shell metacharacters and record separators.

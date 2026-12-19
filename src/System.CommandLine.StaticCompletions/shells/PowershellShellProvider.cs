@@ -86,15 +86,59 @@ Register-ArgumentCompleter -Native -CommandName '{{{binaryName}}}' -ScriptBlock 
     }
 
     /// <summary>
-    /// Returns the completions that start with the word being completed, sorted by their display text.
+    /// Returns the completions whose display text starts with the word being completed, sorted by their display text.
+    /// </summary>
+    /// <remarks>
+    /// The PowerShell parser includes quote delimiters in <c>$wordToComplete</c>; remove them before matching.
     /// <c>[WildcardPattern]::Escape</c> makes wildcard characters in the typed word (<c>*</c>, <c>?</c>, <c>[</c>, and <c>]</c>)
     /// match literally in the <c>-like</c> comparison.
-    /// </summary>
+    /// PowerShell inserts <c>CompletionText</c> as typed text. After filtering, a value that contains whitespace, a quote,
+    /// or a character that PowerShell parses as syntax in argument mode is written as a single-quoted literal, so it is
+    /// inserted as one argument. Other values stay bare words.
+    /// </remarks>
     private static void WriteFilterAndSort(IndentedTextWriter writer)
     {
-        writer.WriteLine("$escapedWordToComplete = [WildcardPattern]::Escape($wordToComplete)");
-        writer.WriteLine("$completions | Where-Object -FilterScript { $_.CompletionText -like \"$escapedWordToComplete*\" } | Sort-Object -Property ListItemText");
+        writer.WriteLine("$wordToCompleteForMatching = $wordToComplete");
+        writer.WriteLine("""if ($wordToCompleteForMatching.StartsWith("'")) {""");
+        writer.Indent++;
+        writer.WriteLine("$wordToCompleteForMatching = $wordToCompleteForMatching.Substring(1)");
+        writer.WriteLine("""if ($wordToCompleteForMatching.EndsWith("'")) { $wordToCompleteForMatching = $wordToCompleteForMatching.Substring(0, $wordToCompleteForMatching.Length - 1) }""");
+        writer.WriteLine("""$wordToCompleteForMatching = $wordToCompleteForMatching.Replace("''", "'")""");
+        writer.Indent--;
+        writer.WriteLine("""} elseif ($wordToCompleteForMatching.StartsWith('"')) {""");
+        writer.Indent++;
+        writer.WriteLine("$wordToCompleteForMatching = $wordToCompleteForMatching.Substring(1)");
+        writer.WriteLine("""if ($wordToCompleteForMatching.EndsWith('"')) { $wordToCompleteForMatching = $wordToCompleteForMatching.Substring(0, $wordToCompleteForMatching.Length - 1) }""");
+        writer.Indent--;
+        writer.WriteLine("}");
+        writer.WriteLine("$escapedWordToComplete = [WildcardPattern]::Escape($wordToCompleteForMatching)");
+        writer.WriteLine("$completions | Where-Object -FilterScript { $_.ListItemText -like \"$escapedWordToComplete*\" } | Sort-Object -Property ListItemText | ForEach-Object {");
+        writer.Indent++;
+        writer.WriteLine("$completionText = $_.CompletionText");
+        writer.WriteLine($"if ($_.ResultType -eq [CompletionResultType]::ParameterValue -and ($completionText -match {PowerShellQuotingPattern} -or ([Environment]::OSVersion.Platform -eq [PlatformID]::Unix -and $completionText -match '[*?\\[]'))) {{");
+        writer.Indent++;
+        writer.WriteLine($"$completionText = \"'\" + ($completionText -replace {PowerShellSingleQuotePattern}, '$&$&') + \"'\"");
+        writer.Indent--;
+        writer.WriteLine("}");
+        writer.WriteLine("[CompletionResult]::new($completionText, $_.ListItemText, $_.ResultType, $_.ToolTip)");
+        writer.Indent--;
+        writer.WriteLine("}");
     }
+
+    /// <summary>
+    /// A PowerShell regular expression literal that matches values that are not safe as bare words in argument mode:
+    /// whitespace, quotes (including typographic quotes U+2018 to U+201E), and the characters that start variables,
+    /// subexpressions, script blocks, splatting, array literals, statements, pipelines, redirections, and comments.
+    /// It also matches a leading <c>~</c> or <c>]</c>, the stop-parsing token <c>--%</c>,
+    /// and <c>-name:</c>, which PowerShell parses as a parameter that takes the next argument.
+    /// </summary>
+    private const string PowerShellQuotingPattern = """'[\s`$;,(){}|&<>#''"\u2018-\u201E]|^[@~\]]|^--%$|^-.*:$'""";
+
+    /// <summary>
+    /// A PowerShell regular expression literal that matches the single-quote characters, which are doubled inside a
+    /// single-quoted string.
+    /// </summary>
+    private const string PowerShellSingleQuotePattern = """'[''\u2018-\u201B]'""";
 
     /// <summary>
     /// Writes one <c>[CompletionResult]::new(completionText, listItemText, resultType, toolTip)</c> entry.
@@ -256,6 +300,8 @@ Register-ArgumentCompleter -Native -CommandName '{{{binaryName}}}' -ScriptBlock 
     /// <list type="bullet">
     /// <item><c>&amp; 'binary'</c> runs the binary with the call operator. The directive and the command text
     /// (<c>$commandAst.ToString()</c>) are passed as arguments, so the user's input is not evaluated.</item>
+    /// <item>Before PowerShell 7.3, or with legacy native argument passing, PowerShell does not escape embedded
+    /// quotes in native arguments, so the command text is escaped as one Windows command-line argument first.</item>
     /// <item><c>$cursorPosition</c> is the cursor offset that PowerShell gives the completer.</item>
     /// <item>Each output line is one candidate. Lines that start with <c>-</c> or <c>/</c> are options,
     /// which the static completions already contain, so they are removed.</item>
@@ -265,6 +311,22 @@ Register-ArgumentCompleter -Native -CommandName '{{{binaryName}}}' -ScriptBlock 
     private static void GenerateDynamicCompletionsCall(string binaryName, IndentedTextWriter writer)
     {
         writer.WriteLine("$text = $commandAst.ToString()");
+        writer.WriteLine("if ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy') {");
+        writer.Indent++;
+        writer.WriteLine("""$text = $text -replace '(\\*)"', '$1$1\"'""");
+        writer.WriteLine("if ($PSVersionTable.PSVersion.Major -ge 6) {");
+        writer.Indent++;
+        writer.WriteLine("""$text = '"' + ($text -replace '\\+\z', '$&$&') + '"'""");
+        writer.Indent--;
+        writer.WriteLine("}");
+        writer.WriteLine("elseif ($text -match '\\s') {");
+        writer.Indent++;
+        writer.WriteLine("# Windows PowerShell supplies the surrounding quotes itself.");
+        writer.WriteLine("$text = $text -replace '\\\\+\\z', '$&$&'");
+        writer.Indent--;
+        writer.WriteLine("}");
+        writer.Indent--;
+        writer.WriteLine("}");
         writer.WriteLine($"$suggestResults = @(& '{binaryName}' \"[suggest:$cursorPosition]\" $text) | Where-Object {{ $_ -NotMatch \"^-|^/\" }}");
         writer.WriteLine("$dynamicCompletions = $suggestResults | Foreach-Object { [CompletionResult]::new($_, $_, [CompletionResultType]::ParameterValue, $_) }");
         writer.WriteLine("$completions += $dynamicCompletions");

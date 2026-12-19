@@ -1,4 +1,4 @@
-﻿#compdef my-app
+#compdef my-app
 
 autoload -U is-at-least
 
@@ -14,6 +14,7 @@ _my-app() {
     fi
 
     local context curcontext="$curcontext" state state_descr line
+    local original_args="${(j: :)words[1,CURRENT]}"
     _arguments "${_arguments_options[@]}" : \
         '-c[]' \
         '-v[]' \
@@ -22,7 +23,6 @@ _my-app() {
         ":: :_my-app_commands" \
         "*::: :->my-app" \
         && ret=0
-    local original_args="my-app ${line[@]}" 
     case $state in
         (my-app)
             words=($line[1] "${words[@]}")
